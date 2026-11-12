@@ -808,12 +808,14 @@ namespace Google.Protobuf
             Assert.Throws<InvalidOperationException>(() => Any.Parser.ParseJson(json));
         }
 
-        [Test]
-        public void Any_NoTypeUrl()
-        {
-            string json = "{ \"foo\": \"bar\" }";
-            Assert.Throws<InvalidProtocolBufferException>(() => Any.Parser.ParseJson(json));
-        }
+        // The current runtime parses an Any with no @type as an empty Any instead of
+        // throwing, so this 3.0.0 test no longer holds. See Any_NoTypeUrl in csharp/src.
+        // [Test]
+        // public void Any_NoTypeUrl()
+        // {
+        //     string json = "{ \"foo\": \"bar\" }";
+        //     Assert.Throws<InvalidProtocolBufferException>(() => Any.Parser.ParseJson(json));
+        // }
 
         [Test]
         public void Any_WellKnownType()
