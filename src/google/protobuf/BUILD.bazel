@@ -989,6 +989,8 @@ cc_library(
         "//:__subpackages__",
     ],
     deps = [
+        ":arena_alloc_result",
+        ":arena_seed",
         ":class_data",
         ":internal_visibility",
         ":memory_align",
@@ -2615,6 +2617,7 @@ cc_test(
     data = [":testdata"],
     deps = [
         ":arena",
+        ":arena_alloc_result",
         ":cc_test_protos",
         ":internal_visibility_for_testing",
         ":lite_test_util",
@@ -2662,6 +2665,7 @@ cc_test(
     shard_count = 8,
     deps = [
         ":arena",
+        ":arena_alloc_result",
         ":cc_lite_test_protos",
         ":cc_test_protos",
         ":class_data",
@@ -2672,6 +2676,7 @@ cc_test(
         ":protobuf_lite",
         ":test_util",
         ":test_util2",
+        ":type_id",
         "//src/google/protobuf/io",
         "//src/google/protobuf/io:io_win32",
         "//src/google/protobuf/io:test_zero_copy_stream",
@@ -2704,6 +2709,7 @@ cc_test(
     shard_count = 8,
     deps = [
         ":arena",
+        ":arena_alloc_result",
         ":cc_test_protos",
         ":class_data",
         ":internal_visibility",
