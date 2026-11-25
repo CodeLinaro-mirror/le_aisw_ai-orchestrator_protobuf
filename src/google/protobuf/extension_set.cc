@@ -791,8 +791,31 @@ void ExtensionSet::SwapElements(int number, int index1, int index2) {
 
 // ===================================================================
 
-void ExtensionSet::Clear() {
+void ExtensionSet::Clear(const MessageLite& parent) {
+  Clear(internal::HasArena(parent));
+}
+
+void ExtensionSet::Clear(bool has_arena) {
+#ifdef PROTOBUF_CLEAR_NO_REUSE
+  if (IsCompletelyEmpty()) {
+    return;
+  }
+
+  if (!has_arena) {
+    ForEach([](int /* number */, Extension& ext) { ext.Free(); }, Prefetch{});
+    if (ABSL_PREDICT_FALSE(is_large())) {
+      delete large_rep();
+    } else {
+      DeleteFlatMap(map_.flat, flat_capacity());
+    }
+  } else if (ABSL_PREDICT_FALSE(is_large())) {
+    large_rep()->large.clear();
+  }
+  map_.flat = const_cast<FlatItem*>(&kEmptyKeyValue);
+#else
+  (void)has_arena;
   ForEach([](int /* number */, Extension& ext) { ext.Clear(); }, Prefetch{});
+#endif  // PROTOBUF_CLEAR_NO_REUSE
 }
 
 namespace {
@@ -1060,9 +1083,9 @@ void ExtensionSet::Swap(Arena* arena, const MessageLite* extendee,
     // the extensions.
     ExtensionSet extension_set;
     extension_set.MergeFrom(/*arena=*/nullptr, extendee, *other, other_arena);
-    other->Clear();
+    other->Clear(other_arena != nullptr);
     other->MergeFrom(other_arena, extendee, *this, arena);
-    Clear();
+    Clear(arena != nullptr);
     MergeFrom(arena, extendee, extension_set, /*other_arena=*/nullptr);
   }
 }

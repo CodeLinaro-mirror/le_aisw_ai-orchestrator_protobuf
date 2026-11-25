@@ -480,7 +480,8 @@ class PROTOBUF_EXPORT ExtensionSet {
   // These could all be implemented in terms of the other methods of this
   // class, but providing them here helps keep the generated code size down.
 
-  void Clear();
+  void Clear(const MessageLite& parent);
+  void Clear(bool has_arena);
   void MergeFrom(Arena* arena, const MessageLite* extendee,
                  const ExtensionSet& other, Arena* other_arena);
   void Swap(Arena* arena, const MessageLite* extendee, ExtensionSet* other,
