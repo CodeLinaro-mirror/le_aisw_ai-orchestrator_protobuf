@@ -32,7 +32,11 @@ module Google
     end
 
     def self.encode_json(msg, options = {})
-      msg.to_json(options)
+      if msg.is_a?(Google::Protobuf::MessageExts)
+        msg.class.encode_json(msg, options)
+      else
+        msg.to_json(options)
+      end
     end
 
     def self.decode(klass, proto, options = {})
