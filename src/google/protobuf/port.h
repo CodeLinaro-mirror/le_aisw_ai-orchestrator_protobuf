@@ -1032,13 +1032,13 @@ inline int CheckedAdd(ScalarType1 a, ScalarType2 b) {
 
 // Converts `value` to `T` if representable; otherwise returns `std::nullopt`.
 template <typename T, typename U>
-[[nodiscard]] inline std::optional<T> TryNarrow(U value) {
+[[nodiscard]] constexpr std::optional<T> TryNarrow(U value) {
   static_assert(std::is_integral_v<T> && std::is_integral_v<U>);
   static_assert(!std::is_same_v<std::remove_cv_t<T>, bool> &&
                 !std::is_same_v<std::remove_cv_t<U>, bool>);
   static_assert(sizeof(T) <= 8 && sizeof(U) <= 8);
 #if ABSL_HAVE_BUILTIN(__builtin_add_overflow)
-  T result;
+  T result{};
   if (__builtin_add_overflow(value, 0, &result)) {
     return std::nullopt;
   }
