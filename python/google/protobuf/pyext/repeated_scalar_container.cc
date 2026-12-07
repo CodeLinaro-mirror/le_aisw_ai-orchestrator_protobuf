@@ -42,7 +42,8 @@ namespace protobuf {
 namespace python {
 
 // Bool that can be used with std::vector without bit packing issues.
-enum class Bool : bool { kFalse = false, kTrue = true };
+// Uses uint8_t so loading non-0/1 bytes from external '?' buffers is not UB.
+enum class Bool : uint8_t { kFalse = 0, kTrue = 1 };
 
 class RepeatedScalarContainerFriend {
  public:
@@ -118,7 +119,11 @@ namespace {
 template <typename Dest, typename Source>
 bool SafeCast(Source source, Dest* dest) {
   if constexpr (std::is_same_v<Dest, Bool>) {
-    *dest = Dest(source != 0);
+    if constexpr (std::is_same_v<Source, Bool>) {
+      *dest = (source != Bool::kFalse) ? Bool::kTrue : Bool::kFalse;
+    } else {
+      *dest = (source != 0) ? Bool::kTrue : Bool::kFalse;
+    }
     return true;
   } else if constexpr (std::is_same_v<Source, Bool>) {
     *dest =
@@ -251,7 +256,7 @@ std::optional<SourceSpan<T>> TrySourceSpanFromRepeatedScalarContainer(
             is_self_assign);
       }
     }
-    if constexpr (std::is_integral_v<T>) {
+    if constexpr (std::is_integral_v<T> || std::is_same_v<T, Bool>) {
       switch (field->cpp_type()) {
         case FieldDescriptor::CPPTYPE_INT32:
           return SourceSpan<T>(
@@ -348,6 +353,17 @@ std::optional<SourceSpan<T>> TrySourceSpanFromBuffer(const Message* message,
         } else if (fmt == 'Q' || fmt == 'L') {
           return SourceSpan<T>(absl::MakeConstSpan(
               reinterpret_cast<const uint64_t*>(view.buf), size));
+        }
+        break;
+      default:
+        break;
+    }
+  } else if constexpr (std::is_same_v<T, Bool>) {
+    switch (view.itemsize) {
+      case 1:
+        if (fmt == '?') {
+          return SourceSpan<T>(absl::MakeConstSpan(
+              reinterpret_cast<const uint8_t*>(view.buf), size));
         }
         break;
       default:
@@ -1165,7 +1181,7 @@ PyObject* ConstructArrayByIteration(PyObject* pself, PyObject* np_module) {
   return nparray.release();
 }
 
-std::string GetDefaultDTypeStr(FieldDescriptor::CppType cpp_type) {
+const char* GetDefaultDTypeStr(FieldDescriptor::CppType cpp_type) {
   switch (cpp_type) {
     case FieldDescriptor::CPPTYPE_FLOAT:
       return "f4";
@@ -1196,7 +1212,7 @@ PyObject* CreateArrayFromView(PyObject* pself, PyObject* np_module) {
   const Message* message = self->parent->DeprecatedUnguardedMessage();
   const FieldDescriptor* field_descriptor = self->parent_field_descriptor;
   const Reflection* reflection = message->GetReflection();
-  std::string out_dtype = GetDefaultDTypeStr(field_descriptor->cpp_type());
+  const char* out_dtype = GetDefaultDTypeStr(field_descriptor->cpp_type());
   const void* out_ptr;
   Py_ssize_t out_buffer_size_bytes;
 
@@ -1230,13 +1246,13 @@ PyObject* CreateArrayFromView(PyObject* pself, PyObject* np_module) {
     }
   }
   if (out_buffer_size_bytes == 0) {
-    return PyObject_CallMethod(np_module, "empty", "is", 0, out_dtype.c_str());
+    return PyObject_CallMethod(np_module, "empty", "is", 0, out_dtype);
   }
   ScopedPyObjectPtr view(PyMemoryView_FromMemory(
       const_cast<char*>(reinterpret_cast<const char*>(out_ptr)),
       out_buffer_size_bytes, PyBUF_READ));
   return PyObject_CallMethod(np_module, "frombuffer", "Os", view.as_pyobject(),
-                             out_dtype.c_str());
+                             out_dtype);
 }
 
 PyObject* AsNpArray(PyObject* pself, PyObject* args, PyObject* kwargs) {
@@ -1278,22 +1294,15 @@ PyObject* AsNpArray(PyObject* pself, PyObject* args, PyObject* kwargs) {
   }
 
   // For non string repeated scalar
-  if (dtype_requested == nullptr) {
-    std::string returned_dtype = GetDefaultDTypeStr(cpp_type);
-    if (Len(pself) == 0) {
-      return PyObject_CallMethod(np_module.get(), "empty", "is", 0,
-                                 returned_dtype.c_str());
-    }
-    // Get default dtype for the current field.
-    dtype_requested = PyObject_CallMethod(np_module.get(), "dtype", "s",
-                                          returned_dtype.c_str());
-    // For ref-counting.
-    default_dtype.reset(dtype_requested);
-  }
-  // Create an np array from a memoryview.
   ScopedPyObjectPtr nparray_nocopy(CreateArrayFromView(pself, np_module.get()));
   if (nparray_nocopy.get() == nullptr) {
     return nullptr;
+  }
+  if (dtype_requested == nullptr || dtype_requested == Py_None) {
+    if (Len(pself) == 0) {
+      return nparray_nocopy.release();
+    }
+    return PyObject_CallMethod(nparray_nocopy.get(), "copy", nullptr);
   }
   // Return using astype(). This will copy.
   return NpArrayAsType(nparray_nocopy.as_pyobject(), dtype_requested, true);
