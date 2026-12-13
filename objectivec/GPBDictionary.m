@@ -10744,7 +10744,7 @@ void GPBDictionaryReadEntry(id mapDictionary, GPBCodedInputStream *stream,
 
 - (NSEnumerator *)keyEnumerator {
   if (_dictionary == nil) {
-    _dictionary = [[NSMutableDictionary alloc] init];
+    return [@{} keyEnumerator];
   }
   return [_dictionary keyEnumerator];
 }
