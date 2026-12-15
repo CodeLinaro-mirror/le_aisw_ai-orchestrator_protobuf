@@ -8,6 +8,7 @@
 #include "upb/wire/decode.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -52,6 +53,7 @@
 #include "upb/test/test.upb.h"
 #include "upb/test/test.upb_minitable.h"
 #include "upb/wire/decode_fast/combinations.h"
+#include "upb/wire/decode_test.upb.h"
 #include "upb/wire/decode_test.upb_minitable.h"
 #include "upb/wire/encode.h"
 #include "upb/wire/test_util/field_types.h"
@@ -1467,6 +1469,219 @@ TEST(DecodeTest, MessageSetConsecutiveUnknowns) {
 
     // Check if the extension was successfully parsed.
     EXPECT_TRUE(upb_Message_HasExtension(msg, ext));
+  }
+}
+
+TEST(DecodeTest, MessageSetMergesDuplicateItems) {
+  Arena mt_arena;
+
+  const upb_MiniTable* mset_mt = &upb_0decode_0test__TestMessageSet_msg_init;
+  const upb_MiniTableExtension* ext = upb_decode_test_ext_message_set_ext;
+
+  upb_ExtensionRegistry* reg = upb_ExtensionRegistry_New(mt_arena.ptr());
+  ASSERT_NE(reg, nullptr);
+  ASSERT_EQ(upb_ExtensionRegistry_Add(reg, ext),
+            kUpb_ExtensionRegistryStatus_Ok);
+
+  constexpr absl::string_view kItem1("\x0b\x10\xd0\x0f\x1a\x02\x08\x2a\x0c", 9);
+  constexpr absl::string_view kItem2("\x0b\x10\xd0\x0f\x1a\x02\x10\x63\x0c", 9);
+  constexpr absl::string_view kItem3("\x0b\x10\xd0\x0f\x1a\x00\x0c", 7);
+  constexpr absl::string_view kItem4("\x0b\x1a\x00\x10\xd0\x0f\x0c", 7);
+  constexpr absl::string_view kItem5("\x0b\x10\xd0\x0f\x1a\x02\x08\x4d\x0c", 9);
+  constexpr absl::string_view kExt1("\x82\x7d\x02\x08\x2a", 5);
+  constexpr absl::string_view kExt2("\x82\x7d\x02\x10\x63", 5);
+
+  const std::pair<absl::string_view, std::string> merge_cases[] = {
+      {"duplicate_items", absl::StrCat(kItem1, kItem2, kItem3, kItem4)},
+      {"ext_then_item", absl::StrCat(kExt1, kItem2)},
+      {"item_then_ext", absl::StrCat(kItem1, kExt2)},
+  };
+  const std::string combined_overwrite =
+      absl::StrCat(kItem1, kItem2, kItem3, kItem4, kItem5);
+
+  for (int options : GetDecodeOptionsToTest()) {
+    for (const auto& [name, payload] : merge_cases) {
+      SCOPED_TRACE(name);
+      Arena msg_arena;
+      upb_decode_test_TestMessageSet* msg =
+          upb_decode_test_TestMessageSet_new(msg_arena.ptr());
+      ASSERT_EQ(upb_Decode(payload.data(), payload.size(), UPB_UPCAST(msg),
+                           mset_mt, reg, options, msg_arena.ptr()),
+                kUpb_DecodeStatus_Ok);
+      ASSERT_TRUE(upb_decode_test_has_ext_message_set(msg));
+      const upb_decode_test_SubMessage* sub =
+          upb_decode_test_ext_message_set(msg);
+      ASSERT_NE(sub, nullptr);
+      EXPECT_TRUE(upb_decode_test_SubMessage_has_val(sub));
+      EXPECT_EQ(upb_decode_test_SubMessage_val(sub), 42);
+      EXPECT_TRUE(upb_decode_test_SubMessage_has_val2(sub));
+      EXPECT_EQ(upb_decode_test_SubMessage_val2(sub), 99);
+    }
+
+    // Later items update overlapping scalar fields while keeping other fields.
+    {
+      Arena msg_arena;
+      upb_decode_test_TestMessageSet* msg =
+          upb_decode_test_TestMessageSet_new(msg_arena.ptr());
+      ASSERT_EQ(
+          upb_Decode(combined_overwrite.data(), combined_overwrite.size(),
+                     UPB_UPCAST(msg), mset_mt, reg, options, msg_arena.ptr()),
+          kUpb_DecodeStatus_Ok);
+      const upb_decode_test_SubMessage* sub =
+          upb_decode_test_ext_message_set(msg);
+      ASSERT_NE(sub, nullptr);
+      EXPECT_EQ(upb_decode_test_SubMessage_val(sub), 77);
+      EXPECT_EQ(upb_decode_test_SubMessage_val2(sub), 99);
+    }
+
+    // Separate upb_Decode calls into the same message merge as well.
+    {
+      Arena msg_arena;
+      upb_decode_test_TestMessageSet* msg =
+          upb_decode_test_TestMessageSet_new(msg_arena.ptr());
+      ASSERT_EQ(upb_Decode(kItem1.data(), kItem1.size(), UPB_UPCAST(msg),
+                           mset_mt, reg, options, msg_arena.ptr()),
+                kUpb_DecodeStatus_Ok);
+      ASSERT_EQ(upb_Decode(kItem2.data(), kItem2.size(), UPB_UPCAST(msg),
+                           mset_mt, reg, options, msg_arena.ptr()),
+                kUpb_DecodeStatus_Ok);
+      const upb_decode_test_SubMessage* sub =
+          upb_decode_test_ext_message_set(msg);
+      ASSERT_NE(sub, nullptr);
+      EXPECT_EQ(upb_decode_test_SubMessage_val(sub), 42);
+      EXPECT_EQ(upb_decode_test_SubMessage_val2(sub), 99);
+    }
+  }
+}
+
+TEST(DecodeTest, MessageSetMaxDepthExceeded) {
+  Arena mt_arena;
+
+  const upb_MiniTable* mset_mt = &upb_0decode_0test__TestMessageSet_msg_init;
+  const upb_MiniTableExtension* ext = upb_decode_test_ext_message_set_ext;
+
+  upb_ExtensionRegistry* reg = upb_ExtensionRegistry_New(mt_arena.ptr());
+  ASSERT_NE(reg, nullptr);
+  ASSERT_EQ(upb_ExtensionRegistry_Add(reg, ext),
+            kUpb_ExtensionRegistryStatus_Ok);
+
+  constexpr absl::string_view kItem("\x0b\x10\xd0\x0f\x1a\x02\x08\x2a\x0c", 9);
+
+  for (int options : GetDecodeOptionsToTest()) {
+    Arena msg_arena;
+    upb_decode_test_TestMessageSet* msg =
+        upb_decode_test_TestMessageSet_new(msg_arena.ptr());
+    EXPECT_EQ(
+        upb_Decode(kItem.data(), kItem.size(), UPB_UPCAST(msg), mset_mt, reg,
+                   upb_Decode_LimitDepth(options, 1), msg_arena.ptr()),
+        kUpb_DecodeStatus_MaxDepthExceeded);
+    EXPECT_FALSE(upb_decode_test_has_ext_message_set(msg));
+  }
+}
+
+TEST(DecodeTest, MessageSetDecodeOutOfMemory) {
+  Arena mt_arena;
+
+  const upb_MiniTable* mset_mt = &upb_0decode_0test__TestMessageSet_msg_init;
+  const upb_MiniTableExtension* ext = upb_decode_test_ext_message_set_ext;
+
+  upb_ExtensionRegistry* reg = upb_ExtensionRegistry_New(mt_arena.ptr());
+  ASSERT_NE(reg, nullptr);
+  ASSERT_EQ(upb_ExtensionRegistry_Add(reg, ext),
+            kUpb_ExtensionRegistryStatus_Ok);
+
+  constexpr absl::string_view kItem("\x0b\x10\xd0\x0f\x1a\x02\x08\x2a\x0c", 9);
+
+  bool saw_oom = false;
+  bool saw_ok = false;
+  for (size_t buf_size = 0; buf_size <= 4096; buf_size += 16) {
+    char buf[4096];
+    upb_Arena* oom_arena = upb_Arena_Init(buf, buf_size, nullptr);
+    if (!oom_arena) continue;
+    Arena dst_arena;
+    upb_decode_test_TestMessageSet* msg =
+        upb_decode_test_TestMessageSet_new(dst_arena.ptr());
+
+    upb_DecodeStatus status =
+        upb_Decode(kItem.data(), kItem.size(), UPB_UPCAST(msg), mset_mt, reg, 0,
+                   oom_arena);
+    if (status == kUpb_DecodeStatus_OutOfMemory) {
+      saw_oom = true;
+      if (upb_decode_test_has_ext_message_set(msg)) {
+        EXPECT_NE(upb_decode_test_ext_message_set(msg), nullptr)
+            << "buf_size=" << buf_size;
+      }
+    } else {
+      EXPECT_EQ(status, kUpb_DecodeStatus_Ok) << "buf_size=" << buf_size;
+      saw_ok = true;
+    }
+
+    upb_Arena_Free(oom_arena);
+    if (saw_ok) break;
+  }
+
+  EXPECT_TRUE(saw_oom);
+  EXPECT_TRUE(saw_ok);
+}
+
+TEST(DecodeTest, MessageSetCheckRequiredMergesDuplicateItems) {
+  Arena mt_arena;
+
+  const upb_MiniTable* mset_mt = &upb_0decode_0test__TestMessageSet_msg_init;
+  const upb_MiniTableExtension* ext =
+      upb_decode_test_ext_required_message_set_ext;
+
+  upb_ExtensionRegistry* reg = upb_ExtensionRegistry_New(mt_arena.ptr());
+  ASSERT_NE(reg, nullptr);
+  ASSERT_EQ(upb_ExtensionRegistry_Add(reg, ext),
+            kUpb_ExtensionRegistryStatus_Ok);
+
+  // type_id=2001 (\xd1\x0f): {req: 7} (\x08\x07) and {opt: 42} (\x10\x2a).
+  constexpr absl::string_view kReqItem("\x0b\x10\xd1\x0f\x1a\x02\x08\x07\x0c",
+                                       9);
+  constexpr absl::string_view kOptItem("\x0b\x10\xd1\x0f\x1a\x02\x10\x2a\x0c",
+                                       9);
+  const std::string req_then_opt = absl::StrCat(kReqItem, kOptItem);
+  const std::string opt_then_req = absl::StrCat(kOptItem, kReqItem);
+
+  for (int base_options : GetDecodeOptionsToTest()) {
+    int options = base_options | kUpb_DecodeOption_CheckRequired;
+
+    // Required field in first item, optional field in second item: succeeds.
+    {
+      Arena msg_arena;
+      upb_decode_test_TestMessageSet* msg =
+          upb_decode_test_TestMessageSet_new(msg_arena.ptr());
+      ASSERT_EQ(
+          upb_Decode(req_then_opt.data(), req_then_opt.size(), UPB_UPCAST(msg),
+                     mset_mt, reg, options, msg_arena.ptr()),
+          kUpb_DecodeStatus_Ok);
+      const upb_decode_test_RequiredSubMessage* sub =
+          upb_decode_test_ext_required_message_set(msg);
+      ASSERT_NE(sub, nullptr);
+      EXPECT_EQ(upb_decode_test_RequiredSubMessage_req(sub), 7);
+      EXPECT_EQ(upb_decode_test_RequiredSubMessage_opt(sub), 42);
+    }
+
+    // Optional field in first item, required field in second item: parse must
+    // continue through the second item rather than aborting early, leaving both
+    // fields populated while reporting MissingRequired at the end.
+    {
+      Arena msg_arena;
+      upb_decode_test_TestMessageSet* msg =
+          upb_decode_test_TestMessageSet_new(msg_arena.ptr());
+      EXPECT_EQ(
+          upb_Decode(opt_then_req.data(), opt_then_req.size(), UPB_UPCAST(msg),
+                     mset_mt, reg, options, msg_arena.ptr()),
+          kUpb_DecodeStatus_MissingRequired);
+      const upb_decode_test_RequiredSubMessage* sub =
+          upb_decode_test_ext_required_message_set(msg);
+      ASSERT_NE(sub, nullptr);
+      EXPECT_TRUE(upb_decode_test_RequiredSubMessage_has_req(sub));
+      EXPECT_EQ(upb_decode_test_RequiredSubMessage_req(sub), 7);
+      EXPECT_TRUE(upb_decode_test_RequiredSubMessage_has_opt(sub));
+      EXPECT_EQ(upb_decode_test_RequiredSubMessage_opt(sub), 42);
+    }
   }
 }
 
