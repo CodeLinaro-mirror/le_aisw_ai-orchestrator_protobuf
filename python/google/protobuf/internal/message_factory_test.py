@@ -18,7 +18,9 @@ from google.protobuf import descriptor
 from google.protobuf import descriptor_database
 from google.protobuf import descriptor_pb2
 from google.protobuf import descriptor_pool
+from google.protobuf import message as message_mod
 from google.protobuf import message_factory
+from google.protobuf import reflection
 from google.protobuf.internal import api_implementation
 from google.protobuf.internal import factory_test1_pb2
 from google.protobuf.internal import factory_test2_pb2
@@ -399,12 +401,14 @@ class MessageFactoryTest(unittest.TestCase):
 
   def testConvertNumpyDetectionNullAttribute(self):
     class NamelessMeta(type):
+
       def __getattribute__(cls, name):
         if name == '__name__' or name == '__module__':
           raise AttributeError('no attribute')
         return super().__getattribute__(name)
 
     class Nameless(metaclass=NamelessMeta):
+
       def __index__(self):
         return 42
 
@@ -417,12 +421,14 @@ class MessageFactoryTest(unittest.TestCase):
       self.skipTest('only the upb implementation uses NumPy detection')
 
     class InvalidNameMeta(type):
+
       def __getattribute__(cls, name):
         if name == '__name__':
           return '\ud800'
         return super().__getattribute__(name)
 
     class InvalidName(metaclass=InvalidNameMeta):
+
       def __float__(self):
         return 1.0
 
@@ -493,52 +499,151 @@ class MessageFactoryTest(unittest.TestCase):
       )
     self.assertEqual(cls.NORMAL_FIELD_NUMBER, 2)
 
-  # TODO: b/598674560 - Enable on upb once PyUpb_MessageMeta_AddFieldNumber
-  # avoids overwriting nested symbols ending in _FIELD_NUMBER.
-  @unittest.skipIf(
-      api_implementation.Type() == 'upb',
-      'Blocked on order-dependent _FIELD_NUMBER overwrite in upb'
-      ' (b/598674560).',
-  )
-  @unittest.skipIf(
-      api_implementation.Type() == 'python',
-      'Pure Python unconditionally overwrites nested enum attributes with'
-      ' <FIELD>_FIELD_NUMBER constants.',
-  )
-  def testNestedSymbolEndingWithFieldNumberSuffixOrderIndependent(self):
+  def _BuildFieldNumberCollisionFileProto(self):
     f = descriptor_pb2.FileDescriptorProto(
         name='field_number_suffix_order.proto'
     )
+    f.message_type.add(name='Container').extension_range.add(start=100, end=200)
     msg_proto = f.message_type.add(name='M')
-    msg_proto.field.add(
-        name='foo',
-        number=1,
-        label=descriptor_pb2.FieldDescriptorProto.LABEL_OPTIONAL,
-        type=descriptor_pb2.FieldDescriptorProto.TYPE_INT32,
-    )
-    msg_proto.field.add(
-        name='normal',
-        number=2,
-        label=descriptor_pb2.FieldDescriptorProto.LABEL_OPTIONAL,
-        type=descriptor_pb2.FieldDescriptorProto.TYPE_INT32,
-    )
+    for field_name, number in (
+        ('foo', 1),
+        ('val', 2),
+        ('ext', 3),
+        ('msg', 4),
+        ('normal', 5),
+        ('MixedCase', 6),
+    ):
+      msg_proto.field.add(
+          name=field_name,
+          number=number,
+          label=descriptor_pb2.FieldDescriptorProto.LABEL_OPTIONAL,
+          type=descriptor_pb2.FieldDescriptorProto.TYPE_INT32,
+      )
     enum_with_field = msg_proto.enum_type.add(name='FOO_FIELD_NUMBER')
     enum_with_field.value.add(name='FOO_VAL', number=4)
+    val_enum = msg_proto.enum_type.add(name='ValEnum')
+    val_enum.value.add(name='VAL_FIELD_NUMBER', number=42)
+    msg_proto.extension.add(
+        name='EXT_FIELD_NUMBER',
+        number=100,
+        label=descriptor_pb2.FieldDescriptorProto.LABEL_OPTIONAL,
+        type=descriptor_pb2.FieldDescriptorProto.TYPE_INT32,
+        extendee='Container',
+    )
+    msg_proto.nested_type.add(name='MSG_FIELD_NUMBER')
+    msg_proto.extension.add(
+        name='nested_ext',
+        number=101,
+        label=descriptor_pb2.FieldDescriptorProto.LABEL_OPTIONAL,
+        type=descriptor_pb2.FieldDescriptorProto.TYPE_INT32,
+        extendee='Container',
+    )
+    enum_with_ext = msg_proto.enum_type.add(name='NESTED_EXT_FIELD_NUMBER')
+    enum_with_ext.value.add(name='NESTED_EXT_VAL', number=7)
+    msg_proto.extension.add(
+        name='other_ext',
+        number=102,
+        label=descriptor_pb2.FieldDescriptorProto.LABEL_OPTIONAL,
+        type=descriptor_pb2.FieldDescriptorProto.TYPE_INT32,
+        extendee='Container',
+    )
+    return f
 
-    # Order 1: access nested symbol before and after NORMAL_FIELD_NUMBER.
+  def _AssertNestedFieldNumberSymbolsIntact(self, cls):
+    self.assertEqual(cls.FOO_FIELD_NUMBER.FOO_VAL, 4)
+    self.assertEqual(cls.VAL_FIELD_NUMBER, 42)
+    self.assertEqual(cls.EXT_FIELD_NUMBER.number, 100)
+    self.assertEqual(cls.EXT_FIELD_NUMBER_FIELD_NUMBER, 100)
+    self.assertEqual(cls.NESTED_EXT_FIELD_NUMBER.NESTED_EXT_VAL, 7)
+    if api_implementation.Type() == 'upb':
+      self.assertEqual(
+          cls.MSG_FIELD_NUMBER.DESCRIPTOR.full_name, 'M.MSG_FIELD_NUMBER'
+      )
+
+  @unittest.skipIf(
+      api_implementation.Type() == 'python',
+      'Pure Python unconditionally overwrites nested symbol attributes with'
+      ' <FIELD>_FIELD_NUMBER constants.',
+  )
+  def testNestedSymbolEndingWithFieldNumberSuffixOrderIndependent(self):
+    f = self._BuildFieldNumberCollisionFileProto()
+
+    # Order 1: access nested symbols before and after *_FIELD_NUMBER lookups.
     pool1 = descriptor_pool.DescriptorPool()
     pool1.Add(f)
     cls1 = message_factory.GetMessageClass(pool1.FindMessageTypeByName('M'))
-    self.assertEqual(cls1.FOO_FIELD_NUMBER.FOO_VAL, 4)
-    self.assertEqual(cls1.NORMAL_FIELD_NUMBER, 2)
-    self.assertEqual(cls1.FOO_FIELD_NUMBER.FOO_VAL, 4)
+    self._AssertNestedFieldNumberSymbolsIntact(cls1)
+    self.assertEqual(cls1.NORMAL_FIELD_NUMBER, 5)
+    self.assertEqual(cls1.OTHER_EXT_FIELD_NUMBER, 102)
+    self._AssertNestedFieldNumberSymbolsIntact(cls1)
 
-    # Order 2: access NORMAL_FIELD_NUMBER before nested symbol on a fresh pool.
+    # Order 2: access *_FIELD_NUMBER before nested symbols on a fresh pool.
     pool2 = descriptor_pool.DescriptorPool()
     pool2.Add(f)
     cls2 = message_factory.GetMessageClass(pool2.FindMessageTypeByName('M'))
-    self.assertEqual(cls2.NORMAL_FIELD_NUMBER, 2)
-    self.assertEqual(cls2.FOO_FIELD_NUMBER.FOO_VAL, 4)
+    self.assertEqual(cls2.NORMAL_FIELD_NUMBER, 5)
+    self.assertEqual(cls2.OTHER_EXT_FIELD_NUMBER, 102)
+    self._AssertNestedFieldNumberSymbolsIntact(cls2)
+
+    # Order 3: probe a nonexistent *_FIELD_NUMBER before nested symbols.
+    pool3 = descriptor_pool.DescriptorPool()
+    pool3.Add(f)
+    cls3 = message_factory.GetMessageClass(pool3.FindMessageTypeByName('M'))
+    self.assertFalse(hasattr(cls3, 'NONEXISTENT_FIELD_NUMBER'))
+    self._AssertNestedFieldNumberSymbolsIntact(cls3)
+
+    # Order 4: instance-level lookup of *_FIELD_NUMBER before nested symbols.
+    pool4 = descriptor_pool.DescriptorPool()
+    pool4.Add(f)
+    cls4 = message_factory.GetMessageClass(pool4.FindMessageTypeByName('M'))
+    msg4 = cls4()
+    self.assertEqual(msg4.NORMAL_FIELD_NUMBER, 5)
+    self.assertEqual(msg4.FOO_FIELD_NUMBER.FOO_VAL, 4)
+    self.assertEqual(msg4.VAL_FIELD_NUMBER, 42)
+    self.assertEqual(msg4.EXT_FIELD_NUMBER.number, 100)
+    self.assertEqual(msg4.NESTED_EXT_FIELD_NUMBER.NESTED_EXT_VAL, 7)
+
+    # Order 5: pre-populated class attributes (as in generated _pb2.py) must
+    # not be overwritten by subsequent *_FIELD_NUMBER lookups.
+    pool5 = descriptor_pool.DescriptorPool()
+    pool5.Add(f)
+    msg_desc5 = pool5.FindMessageTypeByName('M')
+    nested_desc5 = pool5.FindMessageTypeByName('M.MSG_FIELD_NUMBER')
+    nested_cls5 = reflection.GeneratedProtocolMessageType(
+        'MSG_FIELD_NUMBER',
+        (message_mod.Message,),
+        {'DESCRIPTOR': nested_desc5, '__module__': None},
+    )
+    cls5 = reflection.GeneratedProtocolMessageType(
+        'M',
+        (message_mod.Message,),
+        {
+            'DESCRIPTOR': msg_desc5,
+            'MSG_FIELD_NUMBER': nested_cls5,
+            '__module__': None,
+        },
+    )
+    self.assertEqual(cls5.NORMAL_FIELD_NUMBER, 5)
+    self.assertIs(cls5.MSG_FIELD_NUMBER, nested_cls5)
+
+  def testFieldNumberLookupEdgeCases(self):
+    f = self._BuildFieldNumberCollisionFileProto()
+    pool = descriptor_pool.DescriptorPool()
+    pool.Add(f)
+    cls = message_factory.GetMessageClass(pool.FindMessageTypeByName('M'))
+
+    self.assertEqual(cls.NORMAL_FIELD_NUMBER, 5)
+    self.assertEqual(cls.MIXEDCASE_FIELD_NUMBER, 6)
+    self.assertEqual(cls.OTHER_EXT_FIELD_NUMBER, 102)
+    if api_implementation.Type() != 'cpp':
+      self.assertFalse(hasattr(cls, 'MixedCase_FIELD_NUMBER'))
+      self.assertFalse(hasattr(cls, 'mixedcase_FIELD_NUMBER'))
+    self.assertFalse(hasattr(cls, '_FIELD_NUMBER'))
+    self.assertFalse(hasattr(cls, 'NO_SUCH_FIELD_NUMBER'))
+    with self.assertRaises(AttributeError):
+      getattr(cls, 'NORMAL_FIELD_NUMBER\x00extra')
+    with self.assertRaises(AttributeError):
+      getattr(cls, 'FOO_FIELD_NUMBER\x00extra')
 
 
 if __name__ == '__main__':
